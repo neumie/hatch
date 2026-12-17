@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # process.sh - Manifest-driven process management for dev servers
-# Depends on: core.sh, manifest.sh, ports.sh
+# Depends on: core.sh, manifest.sh, ports.sh, okena.sh (sourced below)
+
+# shellcheck source=lib/okena.sh
+source "$(dirname "${BASH_SOURCE[0]}")/okena.sh"
 
 # Stable ownership handle inherited by every Hatch-started service descendant.
 # Unlike PID files, an open descriptor survives re-parenting and cannot become
@@ -119,6 +122,10 @@ hatch_start_servers() {
 
   _header "Starting dev servers"
 
+  # Resolve the Okena project once in this shell (cached for the loop below)
+  _okena_project_id >/dev/null || true
+  local okena_started=0
+
   # Process dev servers
   while IFS= read -r server_spec; do
     [[ -z "$server_spec" ]] && continue
@@ -142,6 +149,14 @@ hatch_start_servers() {
       if [[ $matched -eq 0 ]]; then
         continue
       fi
+    fi
+
+    _write_run_env "$name"
+
+    # An okena.yaml service of the same name runs under Okena, visible there
+    if _okena_manages "$name"; then
+      hatch_okena_start "$name" && okena_started=$((okena_started + 1))
+      continue
     fi
 
     # Resolve port
@@ -172,6 +187,7 @@ hatch_start_servers() {
     # including tools that re-parent after the PID file is lost.
     local log_file="$PWD/.hatch/${name}.log"
     (
+      _load_run_env "$name"
       cd "$directory" || exit 1
       # The manifest command is intentionally shell-split into argv here.
       # shellcheck disable=SC2086
@@ -180,6 +196,7 @@ hatch_start_servers() {
 
     local pid=$!
     disown "$pid" 2>/dev/null || true
+    _watch_workspace "$pid"
 
     # Save PID and info
     echo "$name:$pid:$port:$directory" >> .hatch/pids
@@ -187,9 +204,149 @@ hatch_start_servers() {
     _success "Started $name (PID: $pid) - http://localhost:$port?_hatch=$(_urlencode "$WORKSPACE_NAME")"
   done < <(_parse_services DEV_SERVERS)
 
-  if [[ ! -s .hatch/pids ]]; then
+  if [[ ! -s .hatch/pids ]] && [[ $okena_started -eq 0 ]]; then
     _warn "No servers started"
   fi
+}
+
+# _tree_snapshot PID
+# Prints "pid<TAB>command" for PID and every descendant (depth-first).
+_tree_snapshot() {
+  local pid="$1" child cmd
+  cmd=$(ps -o command= -p "$pid" 2>/dev/null) || return 0
+  printf '%s\t%s\n' "$pid" "$cmd"
+  for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+    _tree_snapshot "$child"
+  done
+}
+
+# _signal_snapshot SIGNAL SNAPSHOT
+# Signals each snapshot PID whose command line is unchanged, so a PID reused by
+# an unrelated process since the snapshot is never hit.
+_signal_snapshot() {
+  local sig="$1" snapshot="$2" pid cmd
+  while IFS=$'\t' read -r pid cmd; do
+    [[ -z "$pid" ]] && continue
+    [[ "$(ps -o command= -p "$pid" 2>/dev/null || true)" == "$cmd" ]] || continue
+    kill -"$sig" "$pid" 2>/dev/null || true
+  done <<< "$snapshot"
+}
+
+# _watch_workspace PID
+# Detached guard against orphans: when the workspace's .hatch directory
+# disappears while PID still runs (worktree deleted without `hatch down`), it
+# kills PID's tree, including descendants that re-parented since the last look.
+# Ends by itself with PID. Costs one sleeping shell per server.
+_watch_workspace() {
+  local pid="$1" root
+  root=$(pwd -P)
+  # Double fork: the guard re-parents to init, so it is neither a descendant of
+  # the server (a supervisor's tree kill, its own snapshot) nor of this shell.
+  (
+    (
+      # Hold no ownership descriptors or terminal: sweeps must not count the
+      # guard as a server, and it must outlive the shell that started it.
+      exec 8<&- 9<&- </dev/null >/dev/null 2>&1
+      trap '' HUP
+      local snapshot="" current
+      while kill -0 "$pid" 2>/dev/null; do
+        current=$(_tree_snapshot "$pid")
+        if [[ ! -d "$root/.hatch" ]]; then
+          _signal_snapshot TERM "$current"$'\n'"$snapshot"
+          sleep 3
+          _signal_snapshot KILL "$current"$'\n'"$snapshot"
+          exit 0
+        fi
+        snapshot="$current"
+        sleep "${HATCH_WATCH_INTERVAL:-10}"
+      done
+    ) &
+  )
+}
+
+# _write_run_env NAME
+# Records HATCH_RUN_ENV ("KEY=value KEY2=value", values without spaces) for
+# NAME, or clears an earlier record when it is unset. A server started by a
+# supervisor (Okena) does not inherit the caller's environment, so this is how
+# a per-call override (e.g. an allowed dev host) reaches it.
+_write_run_env() {
+  local name="$1" file assignment
+  file=".hatch/run-env/${name}"
+  if [[ -z "${HATCH_RUN_ENV:-}" ]]; then
+    rm -f "$file"
+    return 0
+  fi
+  mkdir -p .hatch/run-env
+  : > "$file"
+  for assignment in $HATCH_RUN_ENV; do
+    [[ "$assignment" == *=* ]] || _die "HATCH_RUN_ENV entry '$assignment' is not KEY=value"
+    [[ "${assignment%%=*}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || _die "HATCH_RUN_ENV key '${assignment%%=*}' is not a variable name"
+    printf 'export %s=%q\n' "${assignment%%=*}" "${assignment#*=}" >> "$file"
+  done
+}
+
+# _load_run_env NAME
+_load_run_env() {
+  local file=".hatch/run-env/$1"
+  # shellcheck source=/dev/null
+  [[ -f "$file" ]] && source "$file"
+  return 0
+}
+
+# hatch_run_server NAME
+# Execs one DEV_SERVERS entry in the foreground (replaces the shell; never
+# returns). No .hatch/pids entry: the supervisor owns the process. It holds the
+# workspace and per-service ownership descriptors like a `hatch up` server, so
+# stop/down sweeps still reach it, and _watch_workspace ends it if the worktree
+# is deleted under a supervisor that keeps running.
+hatch_run_server() {
+  local target="$1"
+  local server_spec name directory command found=0
+
+  while IFS= read -r server_spec; do
+    [[ -z "$server_spec" ]] && continue
+    name=$(echo "$server_spec" | cut -d: -f1)
+    if [[ "$name" == "$target" ]]; then
+      directory=$(echo "$server_spec" | cut -d: -f2)
+      command=$(echo "$server_spec" | cut -d: -f3)
+      found=1
+      break
+    fi
+  done < <(_parse_services DEV_SERVERS)
+
+  if [[ $found -eq 0 ]]; then
+    _die "Unknown dev server '$target'. DEV_SERVERS: $(_parse_services DEV_SERVERS | cut -d: -f1 | tr '\n' ' ')"
+  fi
+
+  local port
+  port=$(hatch_resolve_port "$target") || _die "Failed to resolve port for $target"
+  if _check_port "$port"; then
+    _error "Port $port for '$target' is already in use (another 'hatch up'/'hatch run' of this service?)"
+    _report_port_user "$port"
+    exit 1
+  fi
+
+  mkdir -p .hatch/owners
+  [[ -f .hatch/owner ]] || : > .hatch/owner
+  local owner_file service_owner_file
+  owner_file=$(_hatch_owner_file)
+  service_owner_file=$(_hatch_service_owner_file "$target")
+  [[ -f "$service_owner_file" ]] || : > "$service_owner_file"
+
+  _watch_workspace "$$"
+  _load_run_env "$target"
+
+  _info "Running $target in $directory on http://localhost:$port" >&2
+  # Same log file as a `hatch up` server, so tools that read .hatch/<name>.log
+  # keep working; the supervisor's terminal still shows the output.
+  local log_file
+  log_file="$(pwd -P)/.hatch/${target}.log"
+  exec > >(tee "$log_file") 2>&1
+  cd "$directory" || _die "Directory not found: $directory"
+  exec 8<"$owner_file" 9<"$service_owner_file"
+  # The manifest command is intentionally shell-split into argv here.
+  # shellcheck disable=SC2086
+  _pkg_exec ${command//\{PORT\}/$port}
 }
 
 # hatch_stop_servers
@@ -199,6 +356,10 @@ hatch_start_servers() {
 #   2. Port-based sweep via lsof (only Hatch-marked listeners)
 #   3. Ownership-marker sweep (catches daemonized/non-listening descendants)
 hatch_stop_servers() {
+  # Okena-supervised servers first: Okena would otherwise report them crashed
+  _okena_project_id >/dev/null || true
+  hatch_okena_stop_all
+
   if [[ ! -f .hatch/pids ]]; then
     _warn "PID metadata is missing; sweeping workspace processes instead"
     hatch_sweep_orphans
@@ -387,31 +548,55 @@ _try_reclaim_port() {
   return 1
 }
 
+# _service_listening NAME PORT
+# True when a listener on PORT belongs to service NAME: it or an ancestor holds
+# the service's ownership descriptor (bun does not pass inherited descriptors
+# to its children, so the listener itself often lacks it). Covers servers
+# without a .hatch/pids entry (`hatch run`, Okena services).
+_service_listening() {
+  local name="$1" port="$2" owner p depth
+  owner=$(_hatch_service_owner_file "$name")
+  for p in $(lsof -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null || true); do
+    depth=0
+    while [[ -n "$p" ]] && [[ "$p" -gt 1 ]] && [[ $depth -lt 8 ]]; do
+      _pid_holds_owner_file "$p" "$owner" && return 0
+      p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ') || break
+      depth=$((depth + 1))
+    done
+  done
+  return 1
+}
+
 # hatch_server_status
 # Reads .hatch/pids, checks each PID, prints running/stopped status and URLs
 hatch_server_status() {
-  if [[ ! -f .hatch/pids ]]; then
-    _info "No servers registered (.hatch/pids does not exist)"
-    return 0
-  fi
-
   _header "Server status"
 
-  local has_running=0
+  local server_spec name port pid has_running=0 has_known=0 how
+  while IFS= read -r server_spec; do
+    [[ -z "$server_spec" ]] && continue
+    name=$(echo "$server_spec" | cut -d: -f1)
+    port=$(hatch_resolve_port "$name" 2>/dev/null) || port=""
+    pid=$(grep "^${name}:" .hatch/pids 2>/dev/null | tail -1 | cut -d: -f2) || pid=""
+    how=""
+    _okena_manages "$name" && how="Okena service"
 
-  while IFS=: read -r name pid port directory; do
-    [[ -z "$pid" ]] && continue
-
-    if kill -0 "$pid" 2>/dev/null \
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null \
       && _pid_holds_owner_file "$pid" "$(_hatch_service_owner_file "$name")"; then
       _success "$name (PID: $pid) - RUNNING - http://localhost:$port?_hatch=$(_urlencode "$WORKSPACE_NAME")"
       has_running=1
-    else
-      _warn "$name (PID: $pid) - STOPPED"
+    elif [[ -n "$port" ]] && _service_listening "$name" "$port"; then
+      _success "$name (${how:-hatch run}) - RUNNING - http://localhost:$port?_hatch=$(_urlencode "$WORKSPACE_NAME")"
+      has_running=1
+    elif [[ -n "$pid" ]] || [[ -n "$how" ]]; then
+      _warn "$name${how:+ ($how)} - STOPPED"
+      has_known=1
     fi
-  done < .hatch/pids
+  done < <(_parse_services DEV_SERVERS)
 
-  if [[ $has_running -eq 0 ]]; then
+  if [[ $has_running -eq 0 ]] && [[ $has_known -eq 0 ]]; then
+    _info "No servers are running"
+  elif [[ $has_running -eq 0 ]]; then
     _info "No servers are currently running"
   fi
 }
