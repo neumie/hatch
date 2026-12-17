@@ -151,6 +151,8 @@ hatch_start_servers() {
       fi
     fi
 
+    _write_run_env "$name"
+
     # An okena.yaml service of the same name runs under Okena, visible there
     if _okena_manages "$name"; then
       hatch_okena_start "$name" && okena_started=$((okena_started + 1))
@@ -185,6 +187,7 @@ hatch_start_servers() {
     # including tools that re-parent after the PID file is lost.
     local log_file="$PWD/.hatch/${name}.log"
     (
+      _load_run_env "$name"
       cd "$directory" || exit 1
       # The manifest command is intentionally shell-split into argv here.
       # shellcheck disable=SC2086
@@ -261,6 +264,35 @@ _watch_workspace() {
   )
 }
 
+# _write_run_env NAME
+# Records HATCH_RUN_ENV ("KEY=value KEY2=value", values without spaces) for
+# NAME, or clears an earlier record when it is unset. A server started by a
+# supervisor (Okena) does not inherit the caller's environment, so this is how
+# a per-call override (e.g. an allowed dev host) reaches it.
+_write_run_env() {
+  local name="$1" file assignment
+  file=".hatch/run-env/${name}"
+  if [[ -z "${HATCH_RUN_ENV:-}" ]]; then
+    rm -f "$file"
+    return 0
+  fi
+  mkdir -p .hatch/run-env
+  : > "$file"
+  for assignment in $HATCH_RUN_ENV; do
+    [[ "$assignment" == *=* ]] || _die "HATCH_RUN_ENV entry '$assignment' is not KEY=value"
+    [[ "${assignment%%=*}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || _die "HATCH_RUN_ENV key '${assignment%%=*}' is not a variable name"
+    printf 'export %s=%q\n' "${assignment%%=*}" "${assignment#*=}" >> "$file"
+  done
+}
+
+# _load_run_env NAME
+_load_run_env() {
+  local file=".hatch/run-env/$1"
+  # shellcheck source=/dev/null
+  [[ -f "$file" ]] && source "$file"
+  return 0
+}
+
 # hatch_run_server NAME
 # Execs one DEV_SERVERS entry in the foreground (replaces the shell; never
 # returns). No .hatch/pids entry: the supervisor owns the process. It holds the
@@ -302,8 +334,14 @@ hatch_run_server() {
   [[ -f "$service_owner_file" ]] || : > "$service_owner_file"
 
   _watch_workspace "$$"
+  _load_run_env "$target"
 
   _info "Running $target in $directory on http://localhost:$port" >&2
+  # Same log file as a `hatch up` server, so tools that read .hatch/<name>.log
+  # keep working; the supervisor's terminal still shows the output.
+  local log_file
+  log_file="$(pwd -P)/.hatch/${target}.log"
+  exec > >(tee "$log_file") 2>&1
   cd "$directory" || _die "Directory not found: $directory"
   exec 8<"$owner_file" 9<"$service_owner_file"
   # The manifest command is intentionally shell-split into argv here.
@@ -532,39 +570,33 @@ _service_listening() {
 # hatch_server_status
 # Reads .hatch/pids, checks each PID, prints running/stopped status and URLs
 hatch_server_status() {
-  local server_spec sname sport
-  while IFS= read -r server_spec; do
-    [[ -z "$server_spec" ]] && continue
-    sname=$(echo "$server_spec" | cut -d: -f1)
-    grep -q "^${sname}:" .hatch/pids 2>/dev/null && continue
-    sport=$(hatch_resolve_port "$sname" 2>/dev/null) || continue
-    if _service_listening "$sname" "$sport"; then
-      _success "$sname - RUNNING ($(_okena_declares "$sname" && echo "Okena service" || echo "hatch run")) - http://localhost:$sport?_hatch=$(_urlencode "$WORKSPACE_NAME")"
-    fi
-  done < <(_parse_services DEV_SERVERS)
-
-  if [[ ! -f .hatch/pids ]]; then
-    _info "No servers registered (.hatch/pids does not exist)"
-    return 0
-  fi
-
   _header "Server status"
 
-  local has_running=0
+  local server_spec name port pid has_running=0 has_known=0 how
+  while IFS= read -r server_spec; do
+    [[ -z "$server_spec" ]] && continue
+    name=$(echo "$server_spec" | cut -d: -f1)
+    port=$(hatch_resolve_port "$name" 2>/dev/null) || port=""
+    pid=$(grep "^${name}:" .hatch/pids 2>/dev/null | tail -1 | cut -d: -f2) || pid=""
+    how=""
+    _okena_manages "$name" && how="Okena service"
 
-  while IFS=: read -r name pid port directory; do
-    [[ -z "$pid" ]] && continue
-
-    if kill -0 "$pid" 2>/dev/null \
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null \
       && _pid_holds_owner_file "$pid" "$(_hatch_service_owner_file "$name")"; then
       _success "$name (PID: $pid) - RUNNING - http://localhost:$port?_hatch=$(_urlencode "$WORKSPACE_NAME")"
       has_running=1
-    else
-      _warn "$name (PID: $pid) - STOPPED"
+    elif [[ -n "$port" ]] && _service_listening "$name" "$port"; then
+      _success "$name (${how:-hatch run}) - RUNNING - http://localhost:$port?_hatch=$(_urlencode "$WORKSPACE_NAME")"
+      has_running=1
+    elif [[ -n "$pid" ]] || [[ -n "$how" ]]; then
+      _warn "$name${how:+ ($how)} - STOPPED"
+      has_known=1
     fi
-  done < .hatch/pids
+  done < <(_parse_services DEV_SERVERS)
 
-  if [[ $has_running -eq 0 ]]; then
+  if [[ $has_running -eq 0 ]] && [[ $has_known -eq 0 ]]; then
+    _info "No servers are running"
+  elif [[ $has_running -eq 0 ]]; then
     _info "No servers are currently running"
   fi
 }

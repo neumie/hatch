@@ -22,6 +22,8 @@ services:
     command: bun run docs
   - name: sb
     command: "/opt/hatch/bin/hatch run sb"
+  - name: web
+    command: hatch run api
 YAML
   # shellcheck source=/dev/null
   source "$REPO_ROOT/lib/okena.sh"
@@ -81,7 +83,32 @@ no_okena_yaml_means_no_delegation() (
   return 0
 )
 
+run_env_reaches_a_supervised_server() (
+  local tmp
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  cd "$tmp"
+  mkdir -p .hatch
+  # shellcheck source=/dev/null
+  source "$REPO_ROOT/lib/core.sh"
+  # shellcheck source=/dev/null
+  source "$REPO_ROOT/lib/process.sh"
+  HATCH_RUN_ENV='ALLOWED_HOST=box.example.ts.net MODE=a=b' _write_run_env admin
+  (
+    _load_run_env admin
+    [[ "$ALLOWED_HOST" == "box.example.ts.net" ]] || fail "ALLOWED_HOST not forwarded"
+    [[ "$MODE" == "a=b" ]] || fail "value with = mangled"
+  )
+  HATCH_RUN_ENV='' _write_run_env admin
+  [[ ! -f .hatch/run-env/admin ]] || fail "run env not cleared"
+  if (HATCH_RUN_ENV='bad-key=1' _write_run_env admin) 2>/dev/null; then
+    fail "invalid key accepted"
+  fi
+  return 0
+)
+
 hatch_services_come_from_okena_yaml
+run_env_reaches_a_supervised_server
 project_is_matched_by_exact_path
 no_okena_yaml_means_no_delegation
 echo "okena delegation tests passed"

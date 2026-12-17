@@ -96,10 +96,23 @@ hatch_okena_start() {
 }
 
 # _okena_hatch_services
-# Names of the okena.yaml services that run `hatch run <name>`.
+# Names of the okena.yaml services named like the server their command runs:
+# `name: X` followed by `command: [.../]hatch run X`. A service named otherwise
+# is not delegated (Hatch addresses it by the server's name).
 _okena_hatch_services() {
   [[ -f okena.yaml ]] || return 0
-  sed -n 's/^[[:space:]]*command:[[:space:]]*["'"'"']\{0,1\}\([^[:space:]]*\/\)\{0,1\}hatch run \([A-Za-z0-9_-]*\).*/\2/p' okena.yaml
+  awk '
+    /^[[:space:]]*-?[[:space:]]*name:/ {
+      line = $0; sub(/^[[:space:]]*-?[[:space:]]*name:[[:space:]]*/, "", line)
+      sub(/[[:space:]]*#.*$/, "", line); gsub(/["\047]/, "", line); name = line; next
+    }
+    /^[[:space:]]*command:/ {
+      if (match($0, /hatch run [A-Za-z0-9_-]+/)) {
+        server = substr($0, RSTART + 10, RLENGTH - 10)
+        if (server == name) print server
+      }
+    }
+  ' okena.yaml
 }
 
 # hatch_okena_stop_all
