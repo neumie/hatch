@@ -341,6 +341,28 @@ _pkg_run() {
   esac
 }
 
+# _pkg_exec CMD [ARGS...]
+# Like _pkg_run, but replaces the current shell (exec), so a supervising process
+# manager signals the dev server itself instead of a waiting shell.
+_pkg_exec() {
+  local cmd="$1"
+  shift
+
+  case "${PACKAGE_MANAGER:-npm}" in
+    yarn) exec yarn "$cmd" "$@" ;;
+    npm)
+      if npm run | grep -q "^  $cmd$" 2>/dev/null; then
+        exec npm run "$cmd" -- "$@"
+      fi
+      exec npx "$cmd" "$@"
+      ;;
+    pnpm) exec pnpm "$cmd" "$@" ;;
+    bun) exec bun "$cmd" "$@" ;;
+    none) exec "$cmd" "$@" ;;
+    *) _die "Unknown package manager: ${PACKAGE_MANAGER:-npm}" ;;
+  esac
+}
+
 _pkg_install() {
   case "${PACKAGE_MANAGER:-npm}" in
     yarn)

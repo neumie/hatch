@@ -76,6 +76,9 @@ fi
 
 echo ""
 
+# Stop Okena-supervised dev servers (they keep no .hatch/pids entry)
+hatch_okena_stop_all
+
 # Stop dev servers if running
 if [[ -f .hatch/pids ]]; then
   hatch_stop_servers

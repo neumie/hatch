@@ -91,6 +91,20 @@ hatch up                  # Start all dev servers
 hatch up admin api        # Start specific servers only
 ```
 
+### Supervised dev servers (Okena, other process managers)
+
+`hatch up` daemonizes servers. A supervisor needs one server in the foreground instead:
+
+```bash
+hatch run admin           # One DEV_SERVERS entry, foreground, Hatch port, never starts Docker
+```
+
+In an [Okena](https://github.com/contember/okena) worktree, declare each server as a service in `okena.yaml` with
+`command: hatch run <name>` (same name, `auto_start: false`). `hatch up` / `restart` then start the Okena service
+instead of a detached process, and `hatch stop` / `down` stop it, so every running server shows in Okena and dies with
+its worktree. Set `HATCH_OKENA=0` to opt out. Servers that `hatch up` does daemonize get a guard that kills their
+process tree when the worktree directory is deleted without `hatch down`.
+
 ### Check status
 
 ```bash

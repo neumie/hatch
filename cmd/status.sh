@@ -102,6 +102,9 @@ if [[ $MD_OUTPUT -eq 1 ]]; then
             fi
           done < .hatch/pids
         fi
+        if [[ "$status" == "stopped" ]] && _service_listening "$name" "$port"; then
+          status="running"
+        fi
         echo "| $name | $port | $url | $status |"
       else
         echo "| $name | n/a | n/a | unknown |"

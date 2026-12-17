@@ -226,6 +226,43 @@ targeted_stale_metadata_cannot_kill_a_sibling_service() (
   wait "$sibling_pid" 2>/dev/null || true
 )
 
+deleted_workspace_kills_the_server_tree() (
+  local tmp
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  mkdir -p "$tmp/ws/.hatch"
+  cd "$tmp/ws"
+
+  # shellcheck source=/dev/null
+  source "$REPO_ROOT/lib/process.sh"
+  # A server whose child re-parents (setsid-like) once started.
+  bash -c 'sleep 300 & echo $! > child.pid; wait' &
+  local server_pid=$!
+  local bystander_pid
+  sleep 300 &
+  bystander_pid=$!
+  command sleep 0.5
+  local child_pid
+  child_pid=$(cat child.pid)
+
+  HATCH_WATCH_INTERVAL=0.3 _watch_workspace "$server_pid"
+  command sleep 1
+  kill -0 "$server_pid" 2>/dev/null || fail "guard killed a server whose workspace still exists"
+
+  cd "$tmp"
+  rm -rf "$tmp/ws"
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    kill -0 "$server_pid" 2>/dev/null || kill -0 "$child_pid" 2>/dev/null || break
+    command sleep 0.3
+  done
+  kill -0 "$server_pid" 2>/dev/null && fail "server survived the deletion of its workspace"
+  kill -0 "$child_pid" 2>/dev/null && fail "server child survived the deletion of its workspace"
+  kill -0 "$bystander_pid" 2>/dev/null || fail "guard killed an unrelated process"
+  kill "$bystander_pid" 2>/dev/null || true
+  wait "$server_pid" "$bystander_pid" 2>/dev/null || true
+)
+
 missing_pid_state_sweeps_workspace
 stop_signals_only_the_owned_pid_tree
 stale_pid_metadata_is_not_signalled
@@ -234,4 +271,5 @@ ownership_check_matches_only_the_inherited_descriptor
 workspace_sweep_reaps_an_owned_anchor_and_its_child
 service_sweep_preserves_other_services
 targeted_stale_metadata_cannot_kill_a_sibling_service
+deleted_workspace_kills_the_server_tree
 echo "process cleanup tests passed"
