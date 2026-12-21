@@ -82,6 +82,24 @@ SETUP_STEPS="docker:up migrate:execute_until data:import migrate:execute"
 
 Hatch reads the selected export's `schemaVersion` and executes migrations with `--until` that exact boundary before importing data. If `api/migrations/snapshot.json` covers that boundary, the Contember CLI applies it automatically; after import, the final migration step executes any remaining tail migrations. In schema state mode, Contember intentionally defers the latest state overlay during `--until`; that same final unrestricted migration step applies it after import. Hatch treats `snapshot.json` as metadata when naming exports and never generates or rewrites a project's snapshot during setup.
 
+### Network exposure (BIND_HOST)
+
+Hatch publishes every Docker port on `127.0.0.1` only, so a workspace's database and services are not reachable from the network. Dev servers use the interface wherever their `DEV_SERVERS` command says `{BIND_HOST}`:
+
+```bash
+DEV_SERVERS="
+  admin:admin:vite --port {PORT} --strictPort --host {BIND_HOST}:10
+"
+```
+
+When another device must reach the workspace (a phone on the LAN or Tailscale, Storybook on an iPhone) or containers must call host services on Linux, open it up in `hatch.conf`:
+
+```bash
+BIND_HOST="0.0.0.0"   # every interface, the behaviour before BIND_HOST
+```
+
+`HATCH_BIND_HOST=0.0.0.0 hatch setup` does the same for one run. `hatch setup` rewrites the Docker mappings and recreates running services whose ports changed (volumes keep their data); restart dev servers with `hatch restart`. On macOS, containers still reach loopback-only host services through `host.docker.internal`; on Linux they reach the host via `172.17.0.1`, which a `127.0.0.1` bind refuses.
+
 ## Daily Usage
 
 ### Start dev servers

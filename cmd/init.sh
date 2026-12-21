@@ -284,7 +284,7 @@ else
     _info "No dev servers auto-detected"
     if _prompt_confirm "Add dev servers manually?" "n"; then
       echo "  Format: name:directory:command:port_offset"
-      echo "  Example: web:apps/web:vite --port {PORT} --host 0.0.0.0:10"
+      echo "  Example: web:apps/web:vite --port {PORT} --host {BIND_HOST}:10"
       _INIT_NEW_SERVERS=""
       while true; do
         _INIT_LINE=""

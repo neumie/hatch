@@ -100,8 +100,15 @@ if ! hatch_check_ports_smart "${PROJECT_NAME}-${WORKSPACE_NAME}"; then
 fi
 
 # Write configuration files
+_previous_docker_config="$(cat .env docker-compose.override.yaml 2>/dev/null || true)"
 hatch_write_env "$WORKSPACE_NAME" "$PROJECT_NAME"
 hatch_write_docker_override "$WORKSPACE_NAME"
+# docker:up is skipped while the services run, so apply a changed port mapping (e.g. a new BIND_HOST) right away.
+# Compose recreates only the services whose configuration changed; volumes keep their data.
+if [[ "$DOCKER_RUNNING" == "true" ]] && [[ "$_previous_docker_config" != "$(cat .env docker-compose.override.yaml 2>/dev/null || true)" ]]; then
+  _info "Docker configuration changed, recreating the running services"
+  docker compose up --detach
+fi
 echo ""
 
 # Write secrets from manifest, link external secrets, inject ports

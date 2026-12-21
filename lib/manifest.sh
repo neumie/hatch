@@ -104,6 +104,10 @@ hatch_load_manifest() {
   SECRET_FILES="${SECRET_FILES:-}"
   DATA_REMOTE_ENVS="${DATA_REMOTE_ENVS:-}"
   DATA_REMOTE_EXPORT_CMD="${DATA_REMOTE_EXPORT_CMD:-}"
+  # Interface for published Docker ports and the {BIND_HOST} placeholder in DEV_SERVERS. Loopback by default, so a
+  # workspace's database is not reachable from the network; set BIND_HOST="0.0.0.0" in hatch.conf (or HATCH_BIND_HOST
+  # in the environment) when another device or a container on Linux must reach the services.
+  BIND_HOST="${HATCH_BIND_HOST:-${BIND_HOST:-127.0.0.1}}"
 
   # Export key variables for use in subshells
   export PROJECT_NAME
@@ -112,6 +116,7 @@ hatch_load_manifest() {
   export DOCKER_EXTRAS
   export DOCKER_ENV
   export DEV_SERVERS
+  export BIND_HOST
   export SETUP_STEPS
   export DEFAULT_BASE_PORT
   export HOOKS_FILE

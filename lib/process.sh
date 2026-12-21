@@ -173,9 +173,9 @@ hatch_start_servers() {
       fi
     fi
 
-    # Replace {PORT} placeholder in command
+    # Replace the {PORT} and {BIND_HOST} placeholders in the command
     local resolved_command owner_file service_owner_file
-    resolved_command=${command//\{PORT\}/$port}
+    resolved_command=$(_resolve_dev_command "$command" "$port")
     owner_file=$(_hatch_owner_file)
     service_owner_file=$(_hatch_service_owner_file "$name")
     : > "$service_owner_file"
@@ -346,7 +346,14 @@ hatch_run_server() {
   exec 8<"$owner_file" 9<"$service_owner_file"
   # The manifest command is intentionally shell-split into argv here.
   # shellcheck disable=SC2086
-  _pkg_exec ${command//\{PORT\}/$port}
+  _pkg_exec $(_resolve_dev_command "$command" "$port")
+}
+
+# _resolve_dev_command COMMAND PORT
+# Replaces the DEV_SERVERS placeholders: {PORT} with the allocated port, {BIND_HOST} with the manifest's interface.
+_resolve_dev_command() {
+  local resolved=${1//\{PORT\}/$2}
+  printf '%s\n' "${resolved//\{BIND_HOST\}/${BIND_HOST:-127.0.0.1}}"
 }
 
 # hatch_stop_servers
