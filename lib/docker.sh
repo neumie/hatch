@@ -122,6 +122,19 @@ _emit_docker_env() {
   done < <(_parse_services DOCKER_ENV)
 }
 
+# _docker_bind_prefix
+# Prints the host-IP prefix for a published port ("127.0.0.1:", "[::1]:"), or nothing for all interfaces
+# (0.0.0.0 or ::; an empty value only reaches here when the manifest is not loaded), which keeps Docker's default of publishing on every interface.
+_docker_bind_prefix() {
+  local host="${BIND_HOST-127.0.0.1}"
+  case "$host" in
+    ""|0.0.0.0|::|"[::]") ;;
+    \[*\]) echo "${host}:" ;;
+    *:*) echo "[${host}]:" ;;
+    *) echo "${host}:" ;;
+  esac
+}
+
 # hatch_write_docker_override WORKSPACE_NAME
 # Generates docker-compose.override.yaml dynamically from manifest
 # Reads DOCKER_SERVICES, DOCKER_EXTRAS, and DOCKER_ENV
@@ -129,6 +142,8 @@ _emit_docker_env() {
 hatch_write_docker_override() {
   local workspace_name="$1"
   local override_file="docker-compose.override.yaml"
+  local bind_prefix
+  bind_prefix=$(_docker_bind_prefix)
 
   _info "Generating docker-compose.override.yaml"
 
@@ -156,7 +171,7 @@ hatch_write_docker_override() {
       # Each container port maps to its own host port via PORTMAP variable
       IFS=',' read -ra ports <<< "$container_ports"
       for container_port in "${ports[@]}"; do
-        echo "      - \"\${PORTMAP_${safe_name}_${container_port}}:${container_port}\""
+        echo "      - \"${bind_prefix}\${PORTMAP_${safe_name}_${container_port}}:${container_port}\""
       done
 
       # Emit environment overrides if configured
@@ -181,7 +196,7 @@ hatch_write_docker_override() {
       # Each container port maps to its own host port via PORTMAP variable
       IFS=',' read -ra ports <<< "$container_ports"
       for container_port in "${ports[@]}"; do
-        echo "      - \"\${PORTMAP_${safe_name}_${container_port}}:${container_port}\""
+        echo "      - \"${bind_prefix}\${PORTMAP_${safe_name}_${container_port}}:${container_port}\""
       done
 
       # Emit environment overrides if configured
@@ -224,7 +239,7 @@ hatch_docker_up() {
 
     # Extract and report the specific conflicting port
     local conflicting_port
-    conflicting_port=$(echo "$compose_output" | grep -oE "Bind for 0\.0\.0\.0:[0-9]+" | head -1 | grep -oE "[0-9]+$")
+    conflicting_port=$(echo "$compose_output" | grep -oE "Bind for [^ ]+:[0-9]+" | head -1 | grep -oE "[0-9]+$")
     if [[ -n "$conflicting_port" ]]; then
       _error "Conflict on port: $conflicting_port"
       _report_port_user "$conflicting_port"

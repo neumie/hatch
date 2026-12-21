@@ -82,9 +82,9 @@ _check_port() {
   # Docker port bindings may not appear in lsof/ss:
   # - macOS: Docker Desktop runs in a VM with a proxy process
   # - Linux: Docker may use iptables DNAT rules instead of docker-proxy
-  # Check Docker container port mappings directly.
+  # Check Docker container port mappings directly, on any host IP (0.0.0.0, [::], 127.0.0.1, ...).
   if command -v docker >/dev/null 2>&1; then
-    if docker ps --format '{{.Ports}}' 2>/dev/null | grep -qE "(0\.0\.0\.0:|:::|\[::\]:)$1->"; then
+    if docker ps --format '{{.Ports}}' 2>/dev/null | grep -qE "(^|[ ,])[^ ,]*:$1->"; then
       return 0
     fi
   fi

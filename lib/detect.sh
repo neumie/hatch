@@ -439,12 +439,12 @@ _detect_framework() {
   # Check in order of specificity
   # shellcheck disable=SC2144
   if ls "$dir"/vite.config.* >/dev/null 2>&1; then
-    echo "vite:vite --port {PORT} --strictPort --host 0.0.0.0"
+    echo "vite:vite --port {PORT} --strictPort --host {BIND_HOST}"
     return
   fi
 
   if ls "$dir"/next.config.* >/dev/null 2>&1; then
-    echo "next:next dev --port {PORT} --hostname 0.0.0.0"
+    echo "next:next dev --port {PORT} --hostname {BIND_HOST}"
     return
   fi
 
@@ -504,7 +504,7 @@ _detect_dev_servers() {
               command="workspace ${ws_name} dev --port {PORT}"
               # For vite, add common flags
               if [[ "$framework_name" == "vite" ]]; then
-                command="workspace ${ws_name} dev --port {PORT} --strictPort --host 0.0.0.0"
+                command="workspace ${ws_name} dev --port {PORT} --strictPort --host {BIND_HOST}"
               fi
             else
               command="workspace ${ws_name} ${suggested_cmd}"
@@ -519,7 +519,7 @@ _detect_dev_servers() {
           if [[ -n "$ws_name" ]]; then
             command="--filter ${ws_name} dev --port {PORT}"
             if [[ "$framework_name" == "vite" ]]; then
-              command="--filter ${ws_name} dev --port {PORT} --strictPort --host 0.0.0.0"
+              command="--filter ${ws_name} dev --port {PORT} --strictPort --host {BIND_HOST}"
             fi
           else
             command="$suggested_cmd"
