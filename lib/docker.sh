@@ -124,7 +124,7 @@ _emit_docker_env() {
 
 # _docker_bind_prefix
 # Prints the host-IP prefix for a published port ("127.0.0.1:", "[::1]:"), or nothing for all interfaces
-# (BIND_HOST empty, 0.0.0.0 or ::), which keeps Docker's default of publishing on every interface.
+# (0.0.0.0 or ::; an empty value only reaches here when the manifest is not loaded), which keeps Docker's default of publishing on every interface.
 _docker_bind_prefix() {
   local host="${BIND_HOST-127.0.0.1}"
   case "$host" in
